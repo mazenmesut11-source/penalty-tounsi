@@ -417,9 +417,9 @@
   // Back-view penalty taker: runs up during 'runup', kicks, holds the pose.
   function drawShooter(g,c,phase){
     const p=clamp(phase,0,1);
-    const s=g.goalW*0.17;                             // body height in px
-    const x=lerp(g.cx-g.goalW*0.95, g.cx-g.goalW*0.30, p);
-    const y=g.spot.y+g.rNear*0.35;                    // feet near the ball's ground line
+    const s=g.goalW*0.30;                             // body height in px
+    const x=lerp(g.cx-g.goalW*0.72, g.cx-g.goalW*0.28, p);
+    const y=g.spot.y+g.rNear*0.55;                    // feet near the ball's ground line
     const run=Math.sin(p*22)*(p<0.97?1:0);           // leg cycle while running
     const kick=p>=0.97;                              // follow-through pose
     ctx.save();
@@ -579,71 +579,80 @@
     ctx.strokeStyle='rgba(0,0,0,.16)'; ctx.lineWidth=post*0.32;
     line(g.left+post*0.34,g.bottom,g.left+post*0.34,g.top); line(g.right-post*0.34,g.bottom,g.right-post*0.34,g.top); line(g.left,g.top+post*0.34,g.right,g.top+post*0.34);
   }
-  function drawKeeper(g,bodyColor,useFace){
-    const kx=S.keeper.x||g.cx, ky=g.bottom, s=g.goalW*0.12;
-    const kl=S.keeper.lean||0, dive=Math.abs(kl), dir=kl>=0?1:-1, lean=kl*1.05;
-    // ground shadow (stretches under a dive)
-    ctx.save(); ctx.fillStyle='rgba(0,0,0,.26)'; ctx.beginPath(); ctx.ellipse(kx,ky+s*0.06,s*(0.72+dive*0.55),s*0.22,0,0,7); ctx.fill(); ctx.restore();
-    // pivot at the feet so the dive reads like a real keeper tipping over
-    ctx.save(); ctx.translate(kx,ky); ctx.rotate(lean); ctx.translate(0,-s*1.6-dive*s*0.35);
-    // legs (trail behind during the dive)
-    ctx.strokeStyle='#20242a'; ctx.lineWidth=s*0.17; ctx.lineCap='round';
-    line(-s*0.12, s*1.32, -s*0.20-dive*s*0.45, s*1.60);
-    line( s*0.12, s*1.32,  s*0.20-dive*s*0.20, s*1.60);
-    ctx.fillStyle=bodyColor; ctx.strokeStyle='rgba(0,0,0,.55)'; ctx.lineWidth=s*0.06;
-    roundRect(-s*0.35,0,s*0.7,s*1.4,s*0.25); ctx.fill(); ctx.stroke();
-    // head — an oval (real head shape, taller than wide) resting on the body,
-    // so a face photo mounts on it naturally instead of on a flat circle.
-    const rx=s*0.31, ry=s*0.40, hy=-s*0.40;
+  // Front-facing head with a real face (or the player's photo). Local coords.
+  function drawFaceFront(cx,cy,rx,ry,useFace){
     if (!(useFace && faceReady)){            // ears only for the default head
       ctx.fillStyle='#d8a06f';
-      ctx.beginPath(); ctx.ellipse(-rx, hy+ry*0.12, rx*0.20, rx*0.30, 0,0,7); ctx.fill();
-      ctx.beginPath(); ctx.ellipse( rx, hy+ry*0.12, rx*0.20, rx*0.30, 0,0,7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx-rx, cy+ry*0.12, rx*0.22, rx*0.32, 0,0,7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx+rx, cy+ry*0.12, rx*0.22, rx*0.32, 0,0,7); ctx.fill();
     }
     if (useFace && faceReady){
-      ctx.save(); ctx.beginPath(); ctx.ellipse(0,hy,rx,ry,0,0,7); ctx.closePath(); ctx.clip();
-      ctx.drawImage(faceImg, -rx, hy-ry, rx*2, ry*2); ctx.restore();
-      ctx.beginPath(); ctx.ellipse(0,hy,rx,ry,0,0,7); ctx.lineWidth=s*0.06; ctx.strokeStyle='rgba(0,0,0,.5)'; ctx.stroke();
+      ctx.save(); ctx.beginPath(); ctx.ellipse(cx,cy,rx,ry,0,0,7); ctx.closePath(); ctx.clip();
+      ctx.drawImage(faceImg, cx-rx, cy-ry, rx*2, ry*2); ctx.restore();
+      ctx.beginPath(); ctx.ellipse(cx,cy,rx,ry,0,0,7); ctx.lineWidth=rx*0.12; ctx.strokeStyle='rgba(0,0,0,.5)'; ctx.stroke();
     } else {
-      // skin
-      ctx.fillStyle='#d8a06f'; ctx.beginPath(); ctx.ellipse(0,hy,rx,ry,0,0,7); ctx.fill(); ctx.stroke();
-      // hair (clipped to the head so it forms a neat cap)
-      ctx.save(); ctx.beginPath(); ctx.ellipse(0,hy,rx,ry,0,0,7); ctx.clip();
+      ctx.fillStyle='#d8a06f'; ctx.strokeStyle='rgba(0,0,0,.4)'; ctx.lineWidth=rx*0.08;
+      ctx.beginPath(); ctx.ellipse(cx,cy,rx,ry,0,0,7); ctx.fill(); ctx.stroke();
+      ctx.save(); ctx.beginPath(); ctx.ellipse(cx,cy,rx,ry,0,0,7); ctx.clip();   // hair cap
       ctx.fillStyle='#2b1d12';
-      ctx.beginPath(); ctx.ellipse(0, hy-ry*0.92, rx*1.06, ry*0.66, 0,0,7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx, cy-ry*0.92, rx*1.06, ry*0.66, 0,0,7); ctx.fill();
       ctx.restore();
-      // eyes (white + pupil)
       ctx.fillStyle='#fff';
-      ctx.beginPath(); ctx.ellipse(-rx*0.40, hy-ry*0.02, rx*0.19, ry*0.12, 0,0,7); ctx.fill();
-      ctx.beginPath(); ctx.ellipse( rx*0.40, hy-ry*0.02, rx*0.19, ry*0.12, 0,0,7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx-rx*0.40, cy-ry*0.02, rx*0.19, ry*0.12, 0,0,7); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx+rx*0.40, cy-ry*0.02, rx*0.19, ry*0.12, 0,0,7); ctx.fill();
       ctx.fillStyle='#222';
-      ctx.beginPath(); ctx.arc(-rx*0.40, hy-ry*0.02, rx*0.08, 0,7); ctx.fill();
-      ctx.beginPath(); ctx.arc( rx*0.40, hy-ry*0.02, rx*0.08, 0,7); ctx.fill();
-      // eyebrows
-      ctx.strokeStyle='#2b1d12'; ctx.lineWidth=s*0.026; ctx.lineCap='round';
-      line(-rx*0.60, hy-ry*0.24, -rx*0.20, hy-ry*0.28);
-      line( rx*0.20, hy-ry*0.28,  rx*0.60, hy-ry*0.24);
-      // nose
-      ctx.strokeStyle='rgba(0,0,0,.35)'; ctx.lineWidth=s*0.02;
-      line(0, hy+ry*0.02, rx*0.12, hy+ry*0.22); line(rx*0.12, hy+ry*0.22, -rx*0.04, hy+ry*0.24);
-      // mouth (slight smile)
-      ctx.strokeStyle='#7a3b2e'; ctx.lineWidth=s*0.03;
-      ctx.beginPath(); ctx.arc(0, hy+ry*0.34, rx*0.34, 0.15*Math.PI, 0.85*Math.PI); ctx.stroke();
+      ctx.beginPath(); ctx.arc(cx-rx*0.40, cy-ry*0.02, rx*0.08, 0,7); ctx.fill();
+      ctx.beginPath(); ctx.arc(cx+rx*0.40, cy-ry*0.02, rx*0.08, 0,7); ctx.fill();
+      ctx.strokeStyle='#2b1d12'; ctx.lineWidth=rx*0.07; ctx.lineCap='round';
+      line(cx-rx*0.60, cy-ry*0.24, cx-rx*0.20, cy-ry*0.28);
+      line(cx+rx*0.20, cy-ry*0.28, cx+rx*0.60, cy-ry*0.24);
+      ctx.strokeStyle='#7a3b2e'; ctx.lineWidth=rx*0.08;
+      ctx.beginPath(); ctx.arc(cx, cy+ry*0.34, rx*0.34, 0.15*Math.PI, 0.85*Math.PI); ctx.stroke();
     }
-    // arms stretch toward the corner as the dive commits
-    const ext=1+dive*0.45;
-    const axL=-s*1.05*ext, ayL=-s*0.25-(dir<0?dive*s*0.85:0);
-    const axR= s*1.05*ext, ayR=-s*0.25-(dir>0?dive*s*0.85:0);
-    ctx.strokeStyle=bodyColor; ctx.lineWidth=s*0.22; ctx.lineCap='round';
-    line(-s*0.3,s*0.2, axL,ayL); line(s*0.3,s*0.2, axR,ayR);
-    if (gloveReady){                          // custom uploaded gloves (optional override)
-      drawGloveImg(axL, ayL, s*0.85, true);
-      drawGloveImg(axR, ayR, s*0.85, false);
-    } else {                                  // default black/yellow keeper gloves — baked in for everyone
-      const angR=Math.atan2(ayR-s*0.2, axR-s*0.3);   // outward direction of each arm
-      const angL=Math.atan2(ayL-s*0.2, axL+s*0.3);
-      drawGloveShape(axR, ayR, s, angR, true);
-      drawGloveShape(axL, ayL, s, angL, false);
+  }
+
+  // Keeper: same build as the outfield players (jersey, shorts, legs, head)
+  // but front-facing, wearing gloves, and diving toward the ball.
+  function drawKeeper(g,bodyColor,useFace){
+    const kx=S.keeper.x||g.cx, ky=g.bottom, s=g.goalW*0.22;
+    const kl=S.keeper.lean||0, dive=Math.abs(kl), dir=kl>=0?1:-1, lean=kl*0.55;
+    // ground shadow (stretches under a dive)
+    ctx.save(); ctx.fillStyle='rgba(0,0,0,.26)';
+    ctx.beginPath(); ctx.ellipse(kx,ky+s*0.03,s*(0.34+dive*0.5),s*0.09,0,0,7); ctx.fill(); ctx.restore();
+
+    ctx.save();
+    ctx.translate(kx,ky); ctx.rotate(lean);   // pivot at the feet like a real dive
+    ctx.lineCap='round'; ctx.lineJoin='round';
+
+    const hipY=-0.46*s;
+    // legs (splay/trail on a dive)
+    ctx.strokeStyle='#20242a'; ctx.lineWidth=s*0.085;
+    line(-0.06*s, hipY, (-0.10-dive*0.5*dir)*s, 0);
+    line( 0.06*s, hipY, ( 0.10-dive*0.2*dir)*s, 0);
+    // shorts
+    ctx.fillStyle='#f2f3f5'; roundRect(-0.15*s, hipY-0.02*s, 0.30*s, 0.15*s, 0.04*s); ctx.fill();
+    // jersey + number 1
+    ctx.fillStyle=bodyColor; ctx.strokeStyle='rgba(0,0,0,.45)'; ctx.lineWidth=s*0.02;
+    roundRect(-0.17*s, -0.85*s, 0.34*s, 0.40*s, 0.08*s); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='rgba(255,255,255,.92)'; ctx.font='bold '+(0.20*s)+'px sans-serif';
+    ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('1',0,-0.66*s);
+
+    // arms reach toward the dive corner; the off-side hand drops a little
+    const shY=-0.80*s, shX=0.15*s;
+    const lhx=(-0.60 - (dir<0?dive*0.85:0))*s, lhy=(-0.90 - (dir<0?dive*0.30:0) + (dir>0?dive*0.35:0))*s;
+    const rhx=( 0.60 + (dir>0?dive*0.85:0))*s, rhy=(-0.90 - (dir>0?dive*0.30:0) + (dir<0?dive*0.35:0))*s;
+    ctx.strokeStyle=bodyColor; ctx.lineWidth=s*0.11;
+    line(-shX,shY, lhx,lhy); line(shX,shY, rhx,rhy);
+    // head
+    drawFaceFront(0,-1.03*s, 0.17*s, 0.20*s, useFace);
+    // gloves at the hands
+    const gs=s*0.62;
+    if (gloveReady){
+      drawGloveImg(lhx,lhy,gs*1.1,true); drawGloveImg(rhx,rhy,gs*1.1,false);
+    } else {
+      const angL=Math.atan2(lhy-shY, lhx+shX), angR=Math.atan2(rhy-shY, rhx-shX);
+      drawGloveShape(rhx,rhy,gs,angR,true);
+      drawGloveShape(lhx,lhy,gs,angL,false);
     }
     ctx.restore();
   }
