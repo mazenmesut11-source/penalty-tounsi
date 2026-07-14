@@ -221,7 +221,34 @@
     pScore:0,oScore:0,pShots:0,oShots:0, pHist:[],oHist:[], sudden:false, turn:'P',
     power:0,powerPhase:0, aiming:false,hasAimed:false, aim:{x:0,y:0},
     shot:null, keeper:{x:0,guess:0,react:0,started:false,lean:0},
-    aiTimer:0, flashTimer:0, flash:null, endTimer:0, matchWinner:'P' };
+    aiTimer:0, flashTimer:0, flash:null, endTimer:0, matchWinner:'P',
+    pend:null, runT:0, resTime:0, shakeT:0, ripple:null, result:null };
+
+  // ---------- Real 3D ball model ----------
+  // World units are metres: x lateral (0 = centre), y height, z depth
+  // (0 = penalty spot, D = goal line). Screen position comes from a true
+  // perspective projection, so the ball flies, dips and shrinks naturally.
+  const WORLD = { D:11, grav:9.81, RUN:0.38 };
+  function perspK(g){ const q=(g.bottom-g.horizon)/(g.spot.y-g.horizon); return WORLD.D*q/(1-q); }
+  function project(g,x,y,z){
+    const k=perspK(g), p=k/(k+z), q=k/(k+WORLD.D);
+    const ppm=(g.goalW/7.32)*(p/q);              // pixels per metre at depth z
+    const gy=g.horizon+(g.spot.y-g.horizon)*p;   // ground line at depth z
+    return { sx:g.cx+x*ppm, sy:gy-y*ppm, r:Math.max(2,g.rNear*p), gy, ppm };
+  }
+  function goalWorld(g){ return { half:3.66, h:7.32*(g.goalH/g.goalW), ppmD:g.goalW/7.32 }; }
+  function makeShot(aimX,aimY,power){
+    const g=geo(), gw=goalWorld(g);
+    const xT=(aimX-g.cx)/gw.ppmD, yT=Math.max(0,(g.bottom-aimY)/gw.ppmD);
+    const vz=lerp(11,21,power), T=WORLD.D/vz;
+    const c=(Math.random()*2-1)*lerp(0.6,2.2,power);          // side-spin curl (m/s²)
+    return { t:0, T, vz, cx:c,
+      vx:(xT-0.5*c*T*T)/T,
+      vy:(yT+0.5*WORLD.grav*T*T)/T };
+  }
+  function ballWorld(sh,t){
+    return { x:sh.vx*t+0.5*sh.cx*t*t, y:Math.max(-0.2,sh.vy*t-0.5*WORLD.grav*t*t), z:sh.vz*t };
+  }
 
   function startMatch(teamP, teamO, onDone){
     S.teamP=teamP; S.teamO=teamO; S.diff=DIFF[APP.diffKey]; S.onDone=onDone;
@@ -232,6 +259,7 @@
   function beginShot(){
     S.turn = nextShooter(); const g = geo();
     S.shot=null; S.keeper.x=g.cx; S.keeper.lean=0; S.keeper.started=false;
+    S.pend=null; S.runT=0; S.resTime=0; S.ripple=null; S.result=null;
     S.aim={x:g.cx,y:(g.top+g.bottom)/2}; S.hasAimed=false; S.aiming=false;
     if (S.turn==='P'){ S.state='aim'; $('mstatus').textContent=(S.sudden?'Sudden death — ':'')+'Your turn: drag to aim, release'; $('powerWrap').classList.remove('hidden'); }
     else { S.state='aiwind'; S.aiTimer=0.9; S.keeper.guess=g.cx; S.keeper.react=0;
@@ -246,8 +274,10 @@
     const maxOff = S.diff.reach*(g.goalW/2);
     S.keeper.guess = clamp(gx, g.cx-maxOff, g.cx+maxOff); S.keeper.react = S.diff.react; S.keeper.started=false;
   }
-  function fire(power){ const g=geo(); const dur=lerp(1.0,0.55,power);
-    S.shot={t:0,dur,start:{...g.spot},target:{...S.aim}}; keeperReact(S.aim.x); S.state='flight'; $('powerWrap').classList.add('hidden'); }
+  function fire(power){
+    S.pend={x:S.aim.x,y:S.aim.y,power,by:'P'}; S.runT=0; S.state='runup';
+    $('powerWrap').classList.add('hidden');
+  }
   function aiTakeShot(){
     const g=geo(); const acc = clamp(S.diff.aiAcc + ratingBump(),0,0.98);
     const onTarget = Math.random() < lerp(0.70,0.99,acc); let tx,ty;
@@ -255,9 +285,9 @@
       tx=g.cx+(Math.random()<.5?-1:1)*(g.goalW/2)*edge*(0.7+Math.random()*0.3);
       ty=lerp(g.bottom-6*dpr,g.top+6*dpr,Math.random()); tx=clamp(tx,g.left+g.goalW*0.05,g.right-g.goalW*0.05);
     } else { tx=g.cx+(Math.random()<.5?-1:1)*(g.goalW/2)*(1.05+Math.random()*0.25); ty=g.top-Math.random()*g.goalH*0.3; }
-    const power=lerp(0.55,1.0,acc)*(0.85+Math.random()*0.15), dur=lerp(1.0,0.55,power);
+    const power=lerp(0.55,1.0,acc)*(0.85+Math.random()*0.15);
     // No AI keeper here — the player keeps. Keeper follows the player's drag (S.keeper.guess).
-    S.shot={t:0,dur,start:{...g.spot},target:{x:tx,y:ty}}; S.state='flight';
+    S.pend={x:tx,y:ty,power,by:'O'}; S.runT=0; S.state='runup';
   }
   function movePlayerKeeper(dt){ const g=geo(); const step=PLAYER_DIVE*g.goalW*dt;
     S.keeper.x=approach(S.keeper.x,S.keeper.guess,step); S.keeper.lean=clamp((S.keeper.x-g.cx)/(g.goalW/2),-1,1); }
@@ -265,7 +295,16 @@
     if (S.turn==='P'){ S.pShots++; if(result==='goal')S.pScore++; S.pHist.push(result==='goal'); }
     else            { S.oShots++; if(result==='goal')S.oScore++; S.oHist.push(result==='goal'); }
     refreshMatchHUD();
-    S.flash = result==='goal'?{t:'GOAL!',c:'#39d353'}:result==='save'?{t:'SAVED!',c:'#eecb2f'}:{t:'MISS!',c:'#e25a5a'};
+    S.flash = result==='goal'?{t:'GOAL!',c:'#39d353'}
+            : result==='save'?{t:'SAVED!',c:'#eecb2f'}
+            : result==='post'?{t:'OFF THE POST!',c:'#e8a33d'}
+            : {t:'MISS!',c:'#e25a5a'};
+    S.result=result; S.resTime=0;
+    S.shakeT = result==='goal'?0.45 : result==='save'?0.35 : 0.22;
+    if (result==='goal' && S.shot){
+      const w=ballWorld(S.shot,S.shot.T), g=geo(), pr=project(g,w.x,w.y,w.z);
+      S.ripple={x:pr.sx,y:pr.sy};
+    }
     S.flashTimer=1.0; S.state='flash';
   }
   function matchDecided(){
@@ -280,35 +319,90 @@
     APP.lastText = S.teamP.n+' '+S.pScore+'–'+S.oScore+' '+S.teamO.n; S.onDone(winner); }
 
   function updateMatch(dt){
+    if (S.shakeT>0) S.shakeT-=dt;
     if (S.state==='aim'){ S.powerPhase+=dt*0.85; S.power=pingpong(S.powerPhase,1); $('powerFill').style.width=(S.power*100|0)+'%'; }
     else if (S.state==='aiwind'){ if(S.turn==='O') movePlayerKeeper(dt); S.aiTimer-=dt; if(S.aiTimer<=0) aiTakeShot(); }
+    else if (S.state==='runup'){                       // shooter runs up to the ball
+      if (S.turn==='O') movePlayerKeeper(dt);
+      S.runT+=dt;
+      if (S.runT>=WORLD.RUN){
+        const p=S.pend; S.shot=makeShot(p.x,p.y,p.power);
+        if (p.by==='P') keeperReact(p.x);
+        S.state='flight';
+      }
+    }
     else if (S.state==='flight'){
-      const sh=S.shot; sh.t+=dt/sh.dur;
+      const sh=S.shot; sh.t+=dt;
       if (S.turn==='O') movePlayerKeeper(dt);          // you keep
       else {                                            // AI keeps (you are shooting)
         if (S.keeper.react>0) S.keeper.react-=dt;
         else { const g=geo(); const step=S.diff.dive*g.goalW*dt; S.keeper.x=approach(S.keeper.x,S.keeper.guess,step); S.keeper.lean=clamp((S.keeper.x-g.cx)/(g.goalW/2),-1,1); }
       }
-      if (sh.t>=1){ sh.t=1; const g=geo();
-        const bx=lerp(sh.start.x,sh.target.x,1), by=lerp(sh.start.y,sh.target.y,1);
-        const inX=bx>=g.left&&bx<=g.right, inY=by>=g.top&&by<=g.bottom;
-        const catchR = (S.turn==='O') ? PLAYER_CATCH : S.diff.catch;
-        if(!inX||!inY) resolveShot('miss');
-        else if(Math.abs(bx-S.keeper.x) < g.goalW*catchR) resolveShot('save');
+      if (sh.t>=sh.T){ sh.t=sh.T; const g=geo(), gw=goalWorld(g);
+        const w=ballWorld(sh,sh.T), br=0.22;
+        const kx=(S.keeper.x-g.cx)/gw.ppmD;            // keeper x in metres
+        const catchR = ((S.turn==='O') ? PLAYER_CATCH : S.diff.catch)*7.32;
+        const onPost = (Math.abs(Math.abs(w.x)-gw.half)<br && w.y<gw.h+br) ||
+                       (Math.abs(w.y-gw.h)<br && Math.abs(w.x)<gw.half+br);
+        if (onPost) resolveShot('post');
+        else if (Math.abs(w.x)>gw.half || w.y>gw.h) resolveShot('miss');
+        else if (Math.abs(w.x-kx) < catchR) resolveShot('save');
         else resolveShot('goal'); }
     }
-    else if (S.state==='flash'){ S.flashTimer-=dt;
+    else if (S.state==='flash'){ S.flashTimer-=dt; S.resTime+=dt;
       if (S.flashTimer<=0){ const w=matchDecided(); if(w){ S.endTimer=1.1; S.state='matchend'; S.matchWinner=w; } else beginShot(); } }
-    else if (S.state==='matchend'){ S.endTimer-=dt; if(S.endTimer<=0) endShootout(S.matchWinner); }
+    else if (S.state==='matchend'){ S.endTimer-=dt; S.resTime+=dt; if(S.endTimer<=0) endShootout(S.matchWinner); }
   }
   function defenderColor(){ return (S.turn==='P'? S.teamO : S.teamP).c1; }
   function renderMatch(){
-    const g=geo(); drawPitch(g); drawGoal(g);
+    const g=geo();
+    ctx.save();
+    if (S.shakeT>0){ const m=S.shakeT*14*dpr; ctx.translate((Math.random()-0.5)*m,(Math.random()-0.5)*m); }
+    drawPitch(g); drawGoal(g);
     const kc = S.teamP ? defenderColor() : '#e0c020';
-    if (S.shot){ const sh=S.shot, t=clamp(sh.t,0,1); const arc=Math.sin(Math.PI*t)*g.goalH*0.5;
-      const bx=lerp(sh.start.x,sh.target.x,t), by=lerp(sh.start.y,sh.target.y,t)-arc, r=lerp(g.rNear,g.rFar,t);
-      drawKeeper(g,kc,S.turn==='O'); drawBall(bx,by,r,by+arc);
-    } else { drawKeeper(g,kc,S.turn==='O'); if(S.state==='aim') drawBall(g.spot.x,g.spot.y,g.rNear,g.spot.y); }
+    const sc = S.teamP ? (S.turn==='P'?S.teamP:S.teamO).c1 : '#e0c020';
+    drawKeeper(g,kc,S.turn==='O');
+    // the shooter (runs up, kicks, holds the follow-through)
+    if (S.state==='aim'||S.state==='aiwind') drawShooter(g,sc,0);
+    else if (S.state==='runup') drawShooter(g,sc,S.runT/WORLD.RUN);
+    else if (S.shot) drawShooter(g,sc,1);
+    if (S.shot){
+      const sh=S.shot; let w;
+      const ended=(S.state==='flash'||S.state==='matchend');
+      if (!ended){ w=ballWorld(sh,Math.min(sh.t,sh.T)); }
+      else {
+        const wT=ballWorld(sh,sh.T), rt=S.resTime;
+        if (S.result==='goal'){ const e=1-Math.exp(-rt*6);          // nestles into the net
+          w={x:wT.x, y:Math.max(0.11,wT.y*(1-0.5*e)), z:WORLD.D+0.55*e}; }
+        else if (S.result==='post'){ const yb=wT.y-4.9*rt*rt;       // clips the post, drops
+          w={x:wT.x*(1-0.25*Math.min(rt*2,1)), y:Math.max(0.11,yb), z:WORLD.D-0.7*Math.min(rt*2,1)}; }
+        else if (S.result==='save'){ const yb=wT.y*(1-Math.min(rt*2.2,1))-1.2*rt*rt;   // parried down
+          w={x:wT.x*0.92, y:Math.max(0.11,yb), z:WORLD.D-1.1*Math.min(rt*1.8,1)}; }
+        else { w=ballWorld(sh,sh.T+rt); }                            // miss: sails into the stands
+      }
+      // motion trail
+      if (!ended){
+        ctx.save();
+        for(let k2=1;k2<=6;k2++){ const tt=sh.t-k2*0.028; if(tt<=0)break;
+          const tw=ballWorld(sh,tt), tp=project(g,tw.x,tw.y,tw.z);
+          ctx.globalAlpha=0.15*(1-k2/7); ctx.fillStyle='#ffffff';
+          ctx.beginPath(); ctx.arc(tp.sx,tp.sy,tp.r*0.9,0,7); ctx.fill(); }
+        ctx.restore();
+      }
+      const pr=project(g,w.x,w.y,w.z);
+      drawBall(pr.sx,pr.sy,pr.r,pr.gy,(w.z+Math.abs(w.x))*2.2);
+      // net ripple on goals
+      if (ended && S.result==='goal' && S.ripple && S.resTime<0.6){
+        const a=1-S.resTime/0.6;
+        ctx.save(); ctx.strokeStyle='rgba(255,255,255,'+(0.5*a)+')'; ctx.lineWidth=2*dpr;
+        ctx.beginPath(); ctx.arc(S.ripple.x,S.ripple.y,g.goalW*0.06*(1+S.resTime*3),0,7); ctx.stroke();
+        ctx.beginPath(); ctx.arc(S.ripple.x,S.ripple.y,g.goalW*0.10*(1+S.resTime*3),0,7); ctx.stroke();
+        ctx.restore();
+      }
+    } else if (S.state==='aim'||S.state==='aiwind'||S.state==='runup'){
+      const pr=project(g,0,0,0); drawBall(pr.sx,pr.sy,pr.r,pr.gy,0);
+    }
+    drawVignette();
     if (S.state==='aim') drawReticle(S.aim.x,S.aim.y,g);
     if ((S.state==='flash'||S.state==='matchend') && S.flash){
       ctx.save(); ctx.globalAlpha=clamp((S.state==='flash'?S.flashTimer:1),0,1);
@@ -317,26 +411,185 @@
       ctx.strokeText(S.flash.t,W/2,H*0.2); ctx.fillText(S.flash.t,W/2,H*0.2); ctx.restore(); }
     if (S.state==='matchend'){ ctx.save(); ctx.fillStyle='#fff'; ctx.font='bold '+(g.goalW*0.075)+'px sans-serif';
       ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText(APP.lastText,W/2,H*0.27); ctx.restore(); }
+    ctx.restore();
   }
 
-  // drawing primitives
-  function drawPitch(g){
-    const sky=ctx.createLinearGradient(0,0,0,g.horizon); sky.addColorStop(0,'#7ec8f2'); sky.addColorStop(1,'#cfeaf7');
-    ctx.fillStyle=sky; ctx.fillRect(0,0,W,g.horizon);
-    ctx.fillStyle='#2f8f3a'; ctx.fillRect(0,g.horizon,W,H-g.horizon);
-    const rows=9; for(let i=0;i<rows;i++){ const y0=g.horizon+(H-g.horizon)*Math.pow(i/rows,1.6), y1=g.horizon+(H-g.horizon)*Math.pow((i+1)/rows,1.6);
-      ctx.fillStyle=i%2?'#34a043':'#2c8537'; ctx.fillRect(0,y0,W,y1-y0); }
+  // Back-view penalty taker: runs up during 'runup', kicks, holds the pose.
+  function drawShooter(g,c,phase){
+    const p=clamp(phase,0,1);
+    const s=g.goalW*0.17;                             // body height in px
+    const x=lerp(g.cx-g.goalW*0.95, g.cx-g.goalW*0.30, p);
+    const y=g.spot.y+g.rNear*0.35;                    // feet near the ball's ground line
+    const run=Math.sin(p*22)*(p<0.97?1:0);           // leg cycle while running
+    const kick=p>=0.97;                              // follow-through pose
+    ctx.save();
+    ctx.fillStyle='rgba(0,0,0,.25)'; ctx.beginPath(); ctx.ellipse(x,y,s*0.22,s*0.07,0,0,7); ctx.fill();
+    ctx.lineCap='round';
+    // legs
+    ctx.strokeStyle='#1c2026'; ctx.lineWidth=s*0.075;
+    const hipY=y-s*0.48;
+    if (kick){ line(x-s*0.05,hipY, x-s*0.16,y);
+               line(x+s*0.05,hipY, x+s*0.30,y-s*0.42); }
+    else { line(x-s*0.05,hipY, x-s*0.05-run*s*0.13, y);
+           line(x+s*0.05,hipY, x+s*0.05+run*s*0.13, y); }
+    // shorts
+    ctx.fillStyle='#f2f3f5'; roundRect(x-s*0.13,y-s*0.55,s*0.26,s*0.14,s*0.04); ctx.fill();
+    // jersey (back view, number 10)
+    ctx.fillStyle=c; ctx.strokeStyle='rgba(0,0,0,.45)'; ctx.lineWidth=s*0.02;
+    roundRect(x-s*0.15,y-s*0.85,s*0.30,s*0.34,s*0.07); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='rgba(255,255,255,.92)'; ctx.font='bold '+(s*0.16)+'px sans-serif';
+    ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('10',x,y-s*0.68);
+    // arms
+    ctx.strokeStyle=c; ctx.lineWidth=s*0.055;
+    line(x-s*0.14,y-s*0.80, x-s*0.26+run*s*0.06, y-s*0.60);
+    line(x+s*0.14,y-s*0.80, x+s*0.26-run*s*0.06, y-s*0.60);
+    // head + hair
+    ctx.fillStyle='#d8a06f'; ctx.beginPath(); ctx.arc(x,y-s*0.93,s*0.095,0,7); ctx.fill();
+    ctx.fillStyle='#241a10'; ctx.beginPath(); ctx.arc(x,y-s*0.955,s*0.095,Math.PI*1.05,Math.PI*1.95); ctx.fill();
+    ctx.restore();
   }
+
+  // ===================== drawing primitives =====================
+  let _t = 0; // seconds, for subtle animation
+  function rng(seed){ return function(){ seed=seed+0x6D2B79F5|0; let t=Math.imul(seed^seed>>>15,1|seed); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+
+  // Cached crowd layout (recomputed only when the canvas size changes).
+  let _crowd=null, _crowdKey='';
+  function crowd(g){
+    const key=W+'x'+H;
+    if(_crowdKey===key && _crowd) return _crowd;
+    const bandTop=g.horizon*0.42, bandBot=g.horizon-1;
+    const r=rng(90210), dots=[];
+    const cols=['#e5484d','#f4f4f8','#3b7ddd','#f2c53d','#3ad36b','#e88b2a','#b06de8'];
+    const stepX=7*dpr, rows=Math.max(6,Math.round((bandBot-bandTop)/(7*dpr)));
+    for(let ri=0; ri<rows; ri++){
+      const y=lerp(bandTop,bandBot,ri/(rows-1));
+      for(let x=5*dpr; x<W-5*dpr; x+=stepX){
+        dots.push({x:x+(r()-0.5)*stepX, y:y+(r()-0.5)*3*dpr, c:cols[(r()*cols.length)|0]});
+      }
+    }
+    _crowd={dots,bandTop,bandBot}; _crowdKey=key; return _crowd;
+  }
+
+  function drawFloodlight(x, baseY, topY, g){
+    const w=g.goalW*0.10, hh=g.goalW*0.05;
+    ctx.strokeStyle='#aeb4bf'; ctx.lineWidth=Math.max(2*dpr,g.goalW*0.012); ctx.lineCap='round';
+    line(x, baseY, x, topY+hh);
+    const gl=ctx.createRadialGradient(x,topY,1,x,topY,w*1.8);
+    gl.addColorStop(0,'rgba(255,250,214,.85)'); gl.addColorStop(1,'rgba(255,250,214,0)');
+    ctx.fillStyle=gl; ctx.beginPath(); ctx.ellipse(x,topY,w*1.8,hh*2.4,0,0,7); ctx.fill();
+    ctx.fillStyle='#3a3f4a'; roundRect(x-w/2,topY-hh/2,w,hh,hh*0.2); ctx.fill();
+    ctx.fillStyle='#fffbe0';
+    for(let r0=0;r0<2;r0++) for(let c0=0;c0<4;c0++){ ctx.beginPath(); ctx.arc(x-w*0.34+c0*w*0.22, topY-hh*0.18+r0*hh*0.42, Math.max(1.2*dpr,w*0.055),0,7); ctx.fill(); }
+  }
+
+  function drawStands(g){
+    const c=crowd(g), bandTop=c.bandTop, bandBot=c.bandBot;
+    ctx.fillStyle='#20242e'; ctx.fillRect(0,bandTop-6*dpr,W,6*dpr);           // roof lip
+    const tiers=3;
+    for(let ti=0;ti<tiers;ti++){ const y0=lerp(bandTop,bandBot,ti/tiers), y1=lerp(bandTop,bandBot,(ti+1)/tiers);
+      ctx.fillStyle= ti%2? '#333846':'#2b303b'; ctx.fillRect(0,y0,W,y1-y0); }
+    const ds=2*dpr;
+    for(const d of c.dots){ ctx.fillStyle=d.c; ctx.fillRect(d.x,d.y,ds,ds); }
+    // camera flashes twinkling in the stands
+    ctx.fillStyle='#ffffff'; const fr=rng((_t*3|0)+1);
+    for(let k=0;k<6;k++){ const d=c.dots[(fr()*c.dots.length)|0]; if(d) ctx.fillRect(d.x-dpr,d.y-dpr,ds+2*dpr,ds+2*dpr); }
+    // floodlights either side of the goal
+    const topY=bandTop-g.horizon*0.36;
+    drawFloodlight(g.left-g.goalW*0.14, bandBot, topY, g);
+    drawFloodlight(g.right+g.goalW*0.14, bandBot, topY, g);
+    // advertising boards at pitch-side
+    const bh=g.horizon*0.05, adc=['#e5484d','#1f6feb','#f2c53d','#f4f4f8','#3ad36b'], segs=10;
+    for(let i=0;i<segs;i++){ ctx.fillStyle=adc[i%adc.length]; ctx.fillRect(W*i/segs, bandBot, W/segs+1, bh); }
+    ctx.fillStyle='rgba(255,255,255,.15)'; ctx.fillRect(0,bandBot,W,bh*0.3);
+  }
+
+  function cloud(x,y,w){ const h=w*0.36;
+    ctx.beginPath();
+    ctx.ellipse(x,y,w*0.5,h*0.6,0,0,7);
+    ctx.ellipse(x-w*0.28,y+h*0.12,w*0.28,h*0.4,0,0,7);
+    ctx.ellipse(x+w*0.28,y+h*0.12,w*0.30,h*0.42,0,0,7);
+    ctx.ellipse(x+w*0.02,y-h*0.18,w*0.30,h*0.5,0,0,7);
+    ctx.fill();
+  }
+
+  function drawMarkings(g){
+    ctx.strokeStyle='rgba(255,255,255,.55)'; ctx.lineWidth=Math.max(2*dpr,g.goalW*0.01); ctx.lineCap='round';
+    const cx=g.cx, nY=H*0.82, fY=g.bottom+g.goalH*0.06, nX=g.goalW*1.05, fX=g.goalW*0.60;
+    line(cx-nX,nY, cx-fX,fY); line(cx+nX,nY, cx+fX,fY); line(cx-fX,fY, cx+fX,fY);  // penalty box
+    ctx.fillStyle='rgba(255,255,255,.85)'; ctx.beginPath(); ctx.ellipse(g.spot.x,g.spot.y,g.goalW*0.02,g.goalW*0.01,0,0,7); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(cx, g.spot.y, g.goalW*0.20, g.goalW*0.075, 0, Math.PI*1.15, Math.PI*1.85); ctx.stroke();
+  }
+
+  function drawVignette(){
+    const gr=ctx.createRadialGradient(W/2,H*0.52,H*0.28,W/2,H*0.56,H*0.82);
+    gr.addColorStop(0,'rgba(0,0,0,0)'); gr.addColorStop(1,'rgba(0,0,0,.34)');
+    ctx.fillStyle=gr; ctx.fillRect(0,0,W,H);
+  }
+
+  function drawPitch(g){
+    // sky
+    const sky=ctx.createLinearGradient(0,0,0,g.horizon);
+    sky.addColorStop(0,'#2f80d8'); sky.addColorStop(0.55,'#77b3ea'); sky.addColorStop(1,'#c7e6f7');
+    ctx.fillStyle=sky; ctx.fillRect(0,0,W,g.horizon);
+    // sun + glow
+    const sx=W*0.22, sy=g.horizon*0.5;
+    const sun=ctx.createRadialGradient(sx,sy,1,sx,sy,g.horizon*0.7);
+    sun.addColorStop(0,'rgba(255,250,225,.9)'); sun.addColorStop(0.2,'rgba(255,247,210,.55)'); sun.addColorStop(1,'rgba(255,247,210,0)');
+    ctx.fillStyle=sun; ctx.fillRect(0,0,W,g.horizon);
+    ctx.fillStyle='rgba(255,252,235,1)'; ctx.beginPath(); ctx.arc(sx,sy,g.horizon*0.10,0,7); ctx.fill();
+    // drifting clouds
+    ctx.save(); ctx.globalAlpha=.85; ctx.fillStyle='#ffffff';
+    for(let i=0;i<3;i++){ const cw=g.horizon*(0.9+i*0.3); const cx=((_t*6*(0.4+i*0.2)+i*W*0.4)%(W+cw))-cw*0.5; const cy=g.horizon*(0.20+i*0.11); cloud(cx,cy,cw); }
+    ctx.restore();
+    // stadium
+    drawStands(g);
+    // grass base
+    ctx.fillStyle='#2e8b39'; ctx.fillRect(0,g.horizon,W,H-g.horizon);
+    // mowed stripes converging to the vanishing point
+    const vpx=g.cx, vpy=g.horizon, N=16;
+    for(let i=0;i<N;i++){
+      const bx0=lerp(-W*0.2,W*1.2,i/N), bx1=lerp(-W*0.2,W*1.2,(i+1)/N);
+      ctx.fillStyle= i%2? '#33984a':'#2c8940';
+      ctx.beginPath(); ctx.moveTo(bx0,H); ctx.lineTo(bx1,H);
+      ctx.lineTo(lerp(vpx,bx1,0.06), vpy+2); ctx.lineTo(lerp(vpx,bx0,0.06), vpy+2);
+      ctx.closePath(); ctx.fill();
+    }
+    // far-grass haze for depth
+    const hz=ctx.createLinearGradient(0,g.horizon,0,g.horizon+(H-g.horizon)*0.28);
+    hz.addColorStop(0,'rgba(200,230,235,.35)'); hz.addColorStop(1,'rgba(200,230,235,0)');
+    ctx.fillStyle=hz; ctx.fillRect(0,g.horizon,W,(H-g.horizon)*0.28);
+    // pitch markings
+    drawMarkings(g);
+  }
+
   function drawGoal(g){
-    ctx.save(); ctx.strokeStyle='rgba(255,255,255,.35)'; ctx.lineWidth=1*dpr; const n=12;
-    for(let i=1;i<n;i++){ const x=lerp(g.left,g.right,i/n); line(x,g.top,x,g.bottom); }
-    for(let j=1;j<n;j++){ const y=lerp(g.top,g.bottom,j/n); line(g.left,y,g.right,y); } ctx.restore();
-    ctx.strokeStyle='#fff'; ctx.lineWidth=Math.max(4*dpr,g.goalW*0.018);
+    const sag=g.goalH*0.05, n=13, post=Math.max(5*dpr,g.goalW*0.022);
+    // net (sagging mesh)
+    ctx.save(); ctx.strokeStyle='rgba(255,255,255,.30)'; ctx.lineWidth=Math.max(1,dpr*0.9);
+    for(let i=0;i<=n;i++){ const x=lerp(g.left,g.right,i/n);
+      ctx.beginPath(); ctx.moveTo(x,g.top); ctx.quadraticCurveTo(x,(g.top+g.bottom)/2+sag,x,g.bottom); ctx.stroke(); }
+    for(let j=0;j<=n;j++){ const y=lerp(g.top,g.bottom,j/n), s=sag*(j/n);
+      ctx.beginPath(); ctx.moveTo(g.left,y); ctx.quadraticCurveTo(g.cx,y+s,g.right,y); ctx.stroke(); }
+    ctx.restore();
+    // rounded frame with a soft shaded inner edge
+    ctx.lineCap='round'; ctx.lineJoin='round';
+    ctx.strokeStyle='#eef1f5'; ctx.lineWidth=post;
     line(g.left,g.bottom,g.left,g.top); line(g.right,g.bottom,g.right,g.top); line(g.left,g.top,g.right,g.top);
+    ctx.strokeStyle='rgba(0,0,0,.16)'; ctx.lineWidth=post*0.32;
+    line(g.left+post*0.34,g.bottom,g.left+post*0.34,g.top); line(g.right-post*0.34,g.bottom,g.right-post*0.34,g.top); line(g.left,g.top+post*0.34,g.right,g.top+post*0.34);
   }
   function drawKeeper(g,bodyColor,useFace){
-    const kx=S.keeper.x||g.cx, ky=g.bottom, s=g.goalW*0.12, lean=(S.keeper.lean||0)*0.5;
-    ctx.save(); ctx.translate(kx,ky-s*1.6); ctx.rotate(lean);
+    const kx=S.keeper.x||g.cx, ky=g.bottom, s=g.goalW*0.12;
+    const kl=S.keeper.lean||0, dive=Math.abs(kl), dir=kl>=0?1:-1, lean=kl*1.05;
+    // ground shadow (stretches under a dive)
+    ctx.save(); ctx.fillStyle='rgba(0,0,0,.26)'; ctx.beginPath(); ctx.ellipse(kx,ky+s*0.06,s*(0.72+dive*0.55),s*0.22,0,0,7); ctx.fill(); ctx.restore();
+    // pivot at the feet so the dive reads like a real keeper tipping over
+    ctx.save(); ctx.translate(kx,ky); ctx.rotate(lean); ctx.translate(0,-s*1.6-dive*s*0.35);
+    // legs (trail behind during the dive)
+    ctx.strokeStyle='#20242a'; ctx.lineWidth=s*0.17; ctx.lineCap='round';
+    line(-s*0.12, s*1.32, -s*0.20-dive*s*0.45, s*1.60);
+    line( s*0.12, s*1.32,  s*0.20-dive*s*0.20, s*1.60);
     ctx.fillStyle=bodyColor; ctx.strokeStyle='rgba(0,0,0,.55)'; ctx.lineWidth=s*0.06;
     roundRect(-s*0.35,0,s*0.7,s*1.4,s*0.25); ctx.fill(); ctx.stroke();
     // head — an oval (real head shape, taller than wide) resting on the body,
@@ -377,16 +630,20 @@
       ctx.strokeStyle='#7a3b2e'; ctx.lineWidth=s*0.03;
       ctx.beginPath(); ctx.arc(0, hy+ry*0.34, rx*0.34, 0.15*Math.PI, 0.85*Math.PI); ctx.stroke();
     }
+    // arms stretch toward the corner as the dive commits
+    const ext=1+dive*0.45;
+    const axL=-s*1.05*ext, ayL=-s*0.25-(dir<0?dive*s*0.85:0);
+    const axR= s*1.05*ext, ayR=-s*0.25-(dir>0?dive*s*0.85:0);
     ctx.strokeStyle=bodyColor; ctx.lineWidth=s*0.22; ctx.lineCap='round';
-    line(-s*0.3,s*0.2,-s*1.05,-s*0.25); line(s*0.3,s*0.2,s*1.05,-s*0.25);
+    line(-s*0.3,s*0.2, axL,ayL); line(s*0.3,s*0.2, axR,ayR);
     if (gloveReady){                          // custom uploaded gloves (optional override)
-      drawGloveImg(-s*1.05, -s*0.25, s*0.85, true);
-      drawGloveImg( s*1.05, -s*0.25, s*0.85, false);
+      drawGloveImg(axL, ayL, s*0.85, true);
+      drawGloveImg(axR, ayR, s*0.85, false);
     } else {                                  // default black/yellow keeper gloves — baked in for everyone
-      const angR=Math.atan2(-s*0.25-s*0.2,  s*1.05-s*0.3);   // outward direction of each arm
-      const angL=Math.atan2(-s*0.25-s*0.2, -s*1.05+s*0.3);
-      drawGloveShape( s*1.05, -s*0.25, s, angR, true);
-      drawGloveShape(-s*1.05, -s*0.25, s, angL, false);
+      const angR=Math.atan2(ayR-s*0.2, axR-s*0.3);   // outward direction of each arm
+      const angL=Math.atan2(ayL-s*0.2, axL+s*0.3);
+      drawGloveShape(axR, ayR, s, angR, true);
+      drawGloveShape(axL, ayL, s, angL, false);
     }
     ctx.restore();
   }
@@ -431,13 +688,23 @@
 
     ctx.restore();
   }
-  function drawBall(x,y,r,groundY){
-    ctx.save(); ctx.fillStyle='rgba(0,0,0,.25)'; ctx.beginPath(); ctx.ellipse(x,groundY+r*0.2,r,r*0.35,0,0,7); ctx.fill(); ctx.restore();
-    ctx.save(); ctx.fillStyle='#fff'; ctx.strokeStyle='#222'; ctx.lineWidth=Math.max(1*dpr,r*0.06);
+  function drawBall(x,y,r,groundY,spin){
+    spin=spin||0;
+    // ground shadow (scales with height above the ground)
+    ctx.save(); ctx.fillStyle='rgba(0,0,0,.22)'; ctx.beginPath(); ctx.ellipse(x,groundY+r*0.2,r*1.05,r*0.34,0,0,7); ctx.fill(); ctx.restore();
+    // shaded sphere
+    ctx.save();
+    const grd=ctx.createRadialGradient(x-r*0.34,y-r*0.4,r*0.08,x,y,r);
+    grd.addColorStop(0,'#ffffff'); grd.addColorStop(0.7,'#f2f4f7'); grd.addColorStop(1,'#c4ccd4');
+    ctx.fillStyle=grd; ctx.strokeStyle='#20242a'; ctx.lineWidth=Math.max(1*dpr,r*0.05);
     ctx.beginPath(); ctx.arc(x,y,r,0,7); ctx.fill(); ctx.stroke();
-    ctx.fillStyle='#1a1a1a'; pentagon(x,y,r*0.42);
-    for(let k=0;k<5;k++){ const a=-Math.PI/2+k*(2*Math.PI/5); pentagon(x+Math.cos(a)*r*0.7,y+Math.sin(a)*r*0.7,r*0.16); }
+    // spinning panels
+    ctx.translate(x,y); ctx.rotate(spin);
+    ctx.fillStyle='#17181c'; pentagon(0,0,r*0.42);
+    for(let k=0;k<5;k++){ const a=-Math.PI/2+k*(2*Math.PI/5); pentagon(Math.cos(a)*r*0.72,Math.sin(a)*r*0.72,r*0.15); }
     ctx.restore();
+    // specular highlight
+    ctx.save(); ctx.fillStyle='rgba(255,255,255,.45)'; ctx.beginPath(); ctx.ellipse(x-r*0.34,y-r*0.42,r*0.24,r*0.16,-0.6,0,7); ctx.fill(); ctx.restore();
   }
   function drawReticle(x,y,g){ ctx.save(); ctx.strokeStyle='rgba(255,210,40,.95)'; ctx.lineWidth=3*dpr; const r=g.goalW*0.05;
     ctx.beginPath(); ctx.arc(x,y,r,0,7); ctx.stroke(); line(x-r*1.6,y,x+r*1.6,y); line(x,y-r*1.6,x,y+r*1.6); ctx.restore(); }
@@ -624,9 +891,10 @@
 
   // ===================== Loop =====================
   let last=performance.now();
-  function frame(now){ let dt=(now-last)/1000; last=now; if(dt>0.05)dt=0.05;
+  function frame(now){ let dt=(now-last)/1000; last=now; if(dt>0.05)dt=0.05; _t=now/1000;
+    if(!W||!H) resize();                    // self-heal if the canvas started at 0×0
     if (APP.screen==='match'){ updateMatch(dt); renderMatch(); }
-    else { const g=geo(); ctx.clearRect(0,0,W,H); drawPitch(g); drawGoal(g); drawKeeper(g, APP.me?APP.me.c1:'#e0c020', true); }
+    else { const g=geo(); ctx.clearRect(0,0,W,H); drawPitch(g); drawGoal(g); drawVignette(); drawKeeper(g, APP.me?APP.me.c1:'#e0c020', true); }
     requestAnimationFrame(frame);
   }
   initFace(); showScreen('title'); requestAnimationFrame(frame);
